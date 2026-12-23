@@ -109,6 +109,31 @@ convert columns to microns. The features are therefore axial-only, and the
 region and region-of-interest features of the main pipeline are not available.
 Configurations whose columns are missing are skipped rather than run.
 
+### Inner-layer (RNFL+GCL+IPL) thickness
+
+The literature places sickle cell maculopathy thinning in the inner retinal
+layers, not the full retina. Alongside the total-thickness measurement
+(ILM to Bruch's membrane), the pipeline also traces the IPL/INL boundary
+(the strongest bright-to-dark transition 40-175 um below the ILM, an
+absolute band so this measurement is not a rescaling of the total one) and
+reports a matching set of inner-layer features (`inner_mean`, `inner_p10`,
+`inner_temporal_half`, etc.). `cropped_thickness` mixes both; `cropped_total_only`
+and `cropped_inner_only` isolate one or the other so the two can be compared
+head to head rather than averaged together.
+
+### ETDRS report extraction
+
+`scd_oct.etdrs_extractor` reads the 9 ETDRS subfield thickness values
+(central, inner/outer x superior/nasal/inferior/temporal) from the fixed-layout
+report images by digit-template matching, since OCR libraries are not
+available on all hardware this runs on. Build-only: self-test accuracy was
+9/9 fields on the reference image and 8/9 on one independent spot-check, but
+this has not been validated at scale against hand-typed ground truth.
+
+```bash
+python -m scd_oct.etdrs_extractor --image-dir <dir> --ref-image <one known report> --out etdrs.csv
+```
+
 ## Validation against clinical references
 
 ```bash
