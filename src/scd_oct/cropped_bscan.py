@@ -176,15 +176,26 @@ def extract_one(path: str, eye: str) -> tuple[dict, dict]:
 
     b = segment_bscan(p.bscan, p.axial_um_per_px)
     th = b.thickness_px() * p.axial_um_per_px
+    th_inner = b.inner_thickness_px() * p.axial_um_per_px
     w = len(th)
     trim = int(EDGE_TRIM_FRAC * w)
     th[:trim] = np.nan
     th[w - trim:] = np.nan
     th[(th < COLUMN_PLAUSIBLE_UM[0]) | (th > COLUMN_PLAUSIBLE_UM[1])] = np.nan
     th_s = th.copy()
+
+    # Inner layer: trim and smooth similarly
+    th_inner[:trim] = np.nan
+    th_inner[w - trim:] = np.nan
+    th_inner[(th_inner < 20.0) | (th_inner > 400.0)] = np.nan  # plausible range for inner complex
+    th_inner_s = th_inner.copy()
+
     fin = np.isfinite(th)
+    fin_inner = np.isfinite(th_inner)
     if fin.sum() > 15:
         th_s[fin] = median_filter(th[fin], size=9, mode="nearest")
+    if fin_inner.sum() > 15:
+        th_inner_s[fin_inner] = median_filter(th_inner[fin_inner], size=9, mode="nearest")
 
     # share of the usable (untrimmed) columns that gave a plausible thickness
     row["valid_col_frac"] = float(np.isfinite(th[trim: w - trim]).mean())
@@ -218,6 +229,24 @@ def extract_one(path: str, eye: str) -> tuple[dict, dict]:
         prof = prof[::-1]
     for k, v in enumerate(prof, start=1):
         row[f"prof{k:02d}"] = v
+
+    # Inner-layer thickness features (IPL/INL to ILM)
+    row["inner_mean"] = float(np.nanmean(th_inner_s))
+    row["inner_median"] = float(np.nanmedian(th_inner_s))
+    row["inner_p10"] = float(np.nanpercentile(th_inner_s, 10))
+    row["inner_p25"] = float(np.nanpercentile(th_inner_s, 25))
+    row["inner_p75"] = float(np.nanpercentile(th_inner_s, 75))
+    row["inner_min"] = float(np.nanmin(th_inner_s)) if fin_inner.any() else float("nan")
+    row["inner_max"] = float(np.nanmax(th_inner_s)) if fin_inner.any() else float("nan")
+    row["inner_std"] = float(np.nanstd(th_inner_s))
+
+    inner_temporal = _window_mean(th_inner_s, trim, mid)
+    inner_nasal = _window_mean(th_inner_s, mid, w - trim)
+    inner_temporal, inner_nasal = (inner_temporal, inner_nasal) if eye == "OD" else (inner_nasal, inner_temporal)
+    row["inner_temporal_half"] = inner_temporal
+    row["inner_nasal_half"] = inner_nasal
+    row["inner_temporal_nasal_ratio"] = inner_temporal / inner_nasal if inner_nasal else float("nan")
+    row["inner_centre"] = _window_mean(th_inner_s, 0.4 * w, 0.6 * w)
 
     v = row["thick_mean"]
     plausible = np.isfinite(v) and PLAUSIBLE_UM[0] <= v <= PLAUSIBLE_UM[1]

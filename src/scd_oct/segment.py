@@ -9,10 +9,16 @@ Method (classical, no training data needed):
 
     vitreous   dark speckle
     ---------  ILM: first sustained rise above the tissue threshold
-    retina     layered bands
+    RNFL+GCL+IPL   inner complex, ends in the bright IPL band
+    ---------  IPL/INL: strongest bright->dark drop in the inner retina
+    INL..ONL   outer layers
     ---------  RPE: brightest continuous outer band
     ---------  BM : strongest bright->dark drop just below the RPE
     choroid
+
+  The inner complex is traced because the thinning of interest is reported
+  to sit in the inner layers of the temporal macula; total thickness
+  averages that change together with outer layers that do not move.
 
   Each boundary is traced as a smooth path across columns with dynamic
   programming (the boundary may move at most `max_jump` px per column).
@@ -25,15 +31,46 @@ import numpy as np
 from scipy.ndimage import gaussian_filter, median_filter
 
 
+# Depth of the IPL/INL interface below the ILM, in microns.
+# Going down a column there are two bright-to-dark transitions in the inner
+# retina: RNFL to GCL at roughly 30-50 um, then IPL to INL at roughly 110 um.
+# The band starts below the first so the second is the one traced, and ends
+# well above the OPL to ONL transition.
+#
+# The bounds are absolute rather than a fraction of total thickness: a
+# proportional band would tie the inner measurement to the total one by
+# construction, which would make it a rescaling of what is already measured
+# instead of an independent reading.
+INNER_MIN_UM = 40.0
+INNER_MAX_UM = 175.0
+
+
 @dataclass
 class Boundaries:
     ilm: np.ndarray          # row per column (float, NaN = invalid)
     rpe: np.ndarray
     bm: np.ndarray
     valid: np.ndarray        # bool per column
+    ipl_inl: np.ndarray | None = None   # inner complex lower boundary
 
     def thickness_px(self) -> np.ndarray:
         t = self.bm - self.ilm
+        t[~self.valid] = np.nan
+        return t
+
+    def inner_thickness_px(self) -> np.ndarray:
+        """ILM to IPL/INL: the inner complex (RNFL + GCL + IPL)."""
+        if self.ipl_inl is None:
+            return np.full(len(self.ilm), np.nan)
+        t = self.ipl_inl - self.ilm
+        t[~self.valid] = np.nan
+        return t
+
+    def outer_thickness_px(self) -> np.ndarray:
+        """IPL/INL to Bruch's membrane: everything below the inner complex."""
+        if self.ipl_inl is None:
+            return np.full(len(self.ilm), np.nan)
+        t = self.bm - self.ipl_inl
         t[~self.valid] = np.nan
         return t
 
@@ -130,6 +167,19 @@ def segment_bscan(
     allowed = (yy >= lo) & (yy <= hi)
     bm = _dp_path(np.clip(-grad, 0, None), allowed, max_jump).astype(float)
 
-    for arr in (ilm, rpe, bm):
+    # ---- IPL/INL: strongest bright->dark drop inside the inner retina ----
+    # The IPL is bright and the INL below it is dark. The same transition
+    # shape occurs again deeper (OPL to ONL), so the search is confined to
+    # the inner part of the retina and kept well clear of the RPE.
+    g_inner = np.zeros_like(smooth)
+    ki = max(2, int(round(6 * um)))
+    g_inner[ki:-ki] = smooth[2 * ki:] - smooth[:-2 * ki]
+    lo_in = ilm[None, :] + INNER_MIN_UM * um
+    hi_in = ilm[None, :] + INNER_MAX_UM * um
+    hi_in = np.minimum(hi_in, rpe[None, :] - 110 * um)
+    inner_band = (yy >= lo_in) & (yy <= np.maximum(hi_in, lo_in + 2)) & ~outside
+    ipl_inl = _dp_path(np.clip(-g_inner, 0, None), inner_band, max_jump).astype(float)
+
+    for arr in (ilm, rpe, bm, ipl_inl):
         arr[~col_valid] = np.nan
-    return Boundaries(ilm=ilm, rpe=rpe, bm=bm, valid=col_valid)
+    return Boundaries(ilm=ilm, rpe=rpe, bm=bm, valid=col_valid, ipl_inl=ipl_inl)

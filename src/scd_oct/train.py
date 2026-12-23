@@ -68,7 +68,11 @@ CROPPED_THICKNESS_FEATURES = [
     "segment_id", "thick_mean", "thick_median", "thick_p10", "thick_p25",
     "thick_p75", "thick_min", "thick_max", "thick_std", "thick_centre",
     "thick_temporal_half", "thick_nasal_half", "temporal_nasal_ratio",
-] + [f"prof{k:02d}" for k in range(1, 12)]
+] + [f"prof{k:02d}" for k in range(1, 12)] + [
+    "inner_mean", "inner_median", "inner_p10", "inner_p25", "inner_p75",
+    "inner_min", "inner_max", "inner_std", "inner_centre",
+    "inner_temporal_half", "inner_nasal_half", "inner_temporal_nasal_ratio",
+]
 
 FEATURE_SETS = {
     "paper_regions": PAPER_REGION_FEATURES,
