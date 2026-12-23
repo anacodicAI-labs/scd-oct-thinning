@@ -64,20 +64,28 @@ THICKNESS_FEATURES = ["segment_id", "roi_thick", "thick_mean", "thick_p10", "tem
 # Axial-only thickness features, for exports that carry a scale bar but no
 # lateral calibration (see scd_oct.cropped_bscan). Positions are fractions of
 # the scan width, ordered temporal -> nasal.
-CROPPED_THICKNESS_FEATURES = [
+CROPPED_TOTAL_ONLY_FEATURES = [
     "segment_id", "thick_mean", "thick_median", "thick_p10", "thick_p25",
     "thick_p75", "thick_min", "thick_max", "thick_std", "thick_centre",
     "thick_temporal_half", "thick_nasal_half", "temporal_nasal_ratio",
-] + [f"prof{k:02d}" for k in range(1, 12)] + [
+] + [f"prof{k:02d}" for k in range(1, 12)]
+# Inner-layer-only features (ILM to IPL/INL: RNFL + GCL + IPL), kept separate
+# from total thickness so the two can be compared head to head rather than
+# mixed into one feature table.
+CROPPED_INNER_ONLY_FEATURES = [
+    "segment_id",
     "inner_mean", "inner_median", "inner_p10", "inner_p25", "inner_p75",
     "inner_min", "inner_max", "inner_std", "inner_centre",
     "inner_temporal_half", "inner_nasal_half", "inner_temporal_nasal_ratio",
 ]
+CROPPED_THICKNESS_FEATURES = CROPPED_TOTAL_ONLY_FEATURES + CROPPED_INNER_ONLY_FEATURES[1:]
 
 FEATURE_SETS = {
     "paper_regions": PAPER_REGION_FEATURES,
     "thickness": THICKNESS_FEATURES,
     "cropped_thickness": CROPPED_THICKNESS_FEATURES,
+    "cropped_total_only": CROPPED_TOTAL_ONLY_FEATURES,
+    "cropped_inner_only": CROPPED_INNER_ONLY_FEATURES,
 }
 
 FOVEAL_FEATURES = [
@@ -295,7 +303,11 @@ def main() -> int:
                      "AUC_95CI_low": lo, "AUC_95CI_high": hi, "best_params": json.dumps(params, default=str)})
 
     # ---------- the paper's configurations: k scans per patient ----------
+    available_cols = set(df.columns)
     for fset, feats in FEATURE_SETS.items():
+        if not set(feats) <= available_cols:
+            print(f"skip {fset}: missing columns {sorted(set(feats) - available_cols)}")
+            continue
         for k_scans in (1, 2, 3, 4):
             t = k_scan_table(df, k_scans, feats)
             if len(t) < 10 or t.y.nunique() < 2:

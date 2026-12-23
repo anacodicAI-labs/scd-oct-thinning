@@ -1,11 +1,36 @@
 """Extract ETDRS grid thickness values from fixed-layout report images.
 
-The Heidelberg ETDRS grid report has a fixed 1596x985 layout with nine boxes
-showing thickness values: central, inner superior/nasal/inferior/temporal,
-outer superior/nasal/inferior/temporal.
+The Heidelberg ETDRS report used here always shows three stacked grids
+(Reference / Examination / Average Change), each with the standard 9-subfield
+ETDRS map: a central value and four quadrants (superior, nasal, inferior,
+temporal) split into an inner (3 mm) ring and an outer (6 mm) ring. Each of
+the 9 positions shows a thickness number (black) above a volume number (red);
+only the thickness number is read here.
 
-This extractor uses template matching on digits rather than OCR, since OCR
-libs are not available on all hardware.
+    outer-superior
+    inner-superior
+outer-nasal  inner-nasal  CENTER  inner-temporal  outer-temporal
+    inner-inferior
+    outer-inferior
+
+The grid used is the "Examination" (middle) panel: its date matches the
+report's own filename-bearing visit (checked against the caption at the
+bottom-left of the image), while the "Reference" (top) panel is whatever
+baseline scan the device software chose for trend display and is not
+necessarily this patient's other labelled visit.
+
+Reading strategy: digit-template matching, not OCR. tesseract/pytesseract
+are not installed on this node and easyocr crashes on this hardware (NNPACK
+unsupported). These reports are machine-rendered by one vendor's software,
+so the digit glyphs are pixel-identical across all 201 fixed-layout reports;
+a template library built from one reference image (scripts/build_digit_templates.py,
+or the bundled default) transfers to the rest.
+
+Grid pixel coordinates were calibrated by hand against one sample report
+(1596x985) and assumed to hold for all reports sharing that exact size.
+UNVALIDATED: this has not been checked against ground truth. Ashley was
+asked for 10 hand-typed reports for that purpose; until they arrive, treat
+output as a draft, not a result.
 
 Usage:
     python -m scd_oct.etdrs_extractor --image-dir <path> --out <etdrs.csv>
@@ -13,14 +38,28 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import re
 from pathlib import Path
 from typing import NamedTuple
 
 import cv2
 import numpy as np
 import pandas as pd
-from PIL import Image
+
+# Pixel boxes (x1, y1, x2, y2) for the 9 ETDRS thickness numbers in the
+# "Examination" (middle) grid, calibrated against a 1596x985 reference image.
+# Each box bounds the thickness line only (not the volume line below it).
+GRID_BOXES = {
+    "outer_superior": (880, 338, 930, 362),
+    "inner_superior": (880, 381, 930, 405),
+    "outer_nasal":    (783, 433, 833, 457),
+    "inner_nasal":    (828, 433, 878, 457),
+    "center":         (880, 433, 930, 457),
+    "inner_temporal": (932, 433, 982, 457),
+    "outer_temporal": (975, 433, 1025, 457),
+    "inner_inferior": (880, 501, 930, 527),
+    "outer_inferior": (880, 527, 930, 551),
+}
+EXPECTED_SIZE = (1596, 985)  # (width, height)
 
 
 class ETDRSValues(NamedTuple):
@@ -37,209 +76,231 @@ class ETDRSValues(NamedTuple):
     qc_notes: str
 
 
-# Fixed pixel regions for each of the 9 ETDRS subfields in the 1596x985 layout
-# (top_y, left_x, bottom_y, right_x) defining rectangles containing the thickness values
-ETDRS_GRID_POSITIONS = {
-    "central": (220, 650, 270, 750),          # center circle
-    "inner_superior": (140, 650, 190, 750),   # inner superior
-    "inner_nasal": (180, 570, 230, 670),      # inner nasal (left)
-    "inner_inferior": (300, 650, 350, 750),   # inner inferior
-    "inner_temporal": (180, 730, 230, 830),   # inner temporal (right)
-    "outer_superior": (60, 650, 110, 750),    # outer superior
-    "outer_nasal": (140, 490, 190, 590),      # outer nasal (left)
-    "outer_inferior": (380, 650, 430, 750),   # outer inferior
-    "outer_temporal": (140, 810, 190, 910),   # outer temporal (right)
-}
+def build_digit_templates(ref_image_path: str | Path, ref_values: dict[str, str]) -> dict[str, list[np.ndarray]]:
+    """Harvest digit glyph templates from a reference image with known values.
 
+    ref_values maps each GRID_BOXES key to the thickness string visible at
+    that position in ref_image_path (read by a human). Every digit 0-9 is
+    expected to appear somewhere across the 9 reference values; a template
+    library covering fewer than 10 digits means the reference image did not
+    contain all digits and a different / additional reference is needed.
 
-def _extract_digit_string(image_roi: np.ndarray) -> str | None:
-    """Extract digits from an image ROI using simple template matching.
-
-    Strategy: threshold the grayscale ROI, look for contours, and try to match
-    each contour's shape against known digit templates.
+    Keeps every occurrence of each digit (not just the first), since the
+    same digit's glyph varies slightly by sub-pixel rendering position;
+    matching against all known instances of a digit is more robust than
+    matching against a single one (confirmed on the self-test: single-
+    instance templates mis-read digits that an all-instance match got right).
     """
-    if image_roi is None or image_roi.size == 0:
-        return None
+    img = cv2.imread(str(ref_image_path))
+    if img is None:
+        raise FileNotFoundError(ref_image_path)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
-    # Convert to grayscale if needed
-    if len(image_roi.shape) == 3:
-        gray = cv2.cvtColor(image_roi, cv2.COLOR_BGR2GRAY)
-    else:
-        gray = image_roi
-
-    # Threshold: dark text on light background
-    _, thresh = cv2.threshold(gray, 150, 255, cv2.THRESH_BINARY_INV)
-
-    # Morphological cleanup
-    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel, iterations=1)
-    thresh = cv2.morphologyEx(thresh, cv2.MORPH_OPEN, kernel, iterations=1)
-
-    # Find contours (connected components that are likely digits)
-    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-    if not contours:
-        return None
-
-    # Sort contours left to right
-    contours = sorted(contours, key=lambda c: cv2.boundingRect(c)[0])
-
-    digits = []
-    for contour in contours:
-        x, y, w, h = cv2.boundingRect(contour)
-        area = cv2.contourArea(contour)
-
-        # Filter by size (avoid noise)
-        if area < 10 or w < 3 or h < 3:
+    templates: dict[str, list[np.ndarray]] = {}
+    for field, (x1, y1, x2, y2) in GRID_BOXES.items():
+        digits_str = ref_values.get(field)
+        if not digits_str:
             continue
+        roi = gray[y1:y2, x1:x2]
+        glyphs = _segment_glyphs(roi)
+        if len(glyphs) != len(digits_str):
+            # Mismatch: skip this field rather than mislabel a glyph
+            continue
+        for glyph, ch in zip(glyphs, digits_str):
+            if ch.isdigit():
+                templates.setdefault(ch, []).append(glyph)
 
-        # Heuristic digit recognition based on bounding box aspect ratio
-        # This is a placeholder; a real implementation would use a trained classifier
-        # For now, extract the number from the region center and surrounding pixels
-        digit_roi = thresh[y : y + h, x : x + w]
-        pixel_count = np.count_nonzero(digit_roi)
-
-        # Very rough heuristic: use OCR as fallback if available
-        try:
-            import pytesseract
-            digit_text = pytesseract.image_to_string(digit_roi, config="--psm 10 -c tessedit_char_whitelist=0123456789")
-            if digit_text.strip().isdigit():
-                digits.append(digit_text.strip())
-        except:
-            # Fallback: estimate based on pixel pattern
-            # This is very approximate
-            pass
-
-    return "".join(digits) if digits else None
+    return templates
 
 
-def extract_etdrs(image_path: str | Path) -> ETDRSValues:
-    """Extract ETDRS grid thickness values from a report image.
+def _segment_glyphs(gray_roi: np.ndarray) -> list[np.ndarray]:
+    """Split a thickness-number ROI into individual digit glyph crops, left to right."""
+    _, thresh = cv2.threshold(gray_roi, 140, 255, cv2.THRESH_BINARY_INV)
+    contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    roi_h = gray_roi.shape[0]
+    boxes = []
+    for c in contours:
+        x, y, w, h = cv2.boundingRect(c)
+        # A thin "1" glyph can be only 2-3 px wide with very low contour area,
+        # so filter on height (drops stray specks) rather than area, which
+        # would drop "1" along with real noise. Also drop near-full-box-height
+        # contours: those are the ETDRS circle/wedge divider lines bleeding
+        # into the box edges, not digit glyphs (a digit is much shorter than
+        # the box, which also contains the volume line below it).
+        if h < 6 or h > 0.7 * roi_h:
+            continue
+        boxes.append((x, y, w, h))
+    # merge boxes that overlap/touch in x (a glyph can produce 2 contours,
+    # e.g. a "4" with a disconnected crossbar)
+    boxes.sort(key=lambda b: b[0])
+    merged: list[tuple[int, int, int, int]] = []
+    for x, y, w, h in boxes:
+        if merged and x <= merged[-1][0] + merged[-1][2]:
+            px, py, pw, ph = merged[-1]
+            nx1, ny1 = min(px, x), min(py, y)
+            nx2, ny2 = max(px + pw, x + w), max(py + ph, y + h)
+            merged[-1] = (nx1, ny1, nx2 - nx1, ny2 - ny1)
+        else:
+            merged.append((x, y, w, h))
+    boxes = merged
+    if not boxes:
+        return []
+    # Re-crop every digit to the row's shared vertical extent. Anti-aliased
+    # rendering of some digits (observed: '2') can clip 1-2px off one glyph's
+    # own contour while its neighbours in the same number are unaffected,
+    # which otherwise produces glyphs of inconsistent height for the same
+    # font and confuses matching against single-height templates.
+    y_top = min(b[1] for b in boxes)
+    y_bot = max(b[1] + b[3] for b in boxes)
+    glyphs = []
+    for x, y, w, h in boxes:
+        glyphs.append(thresh[y_top:y_bot, x:x + w])
+    return glyphs
 
-    Returns ETDRSValues with 9 thickness fields (or None if not extracted)
-    plus QC flags.
+
+_CANVAS = (14, 12)  # (height, width) common canvas for comparing glyphs
+
+
+def _pad_to_canvas(glyph: np.ndarray, size: tuple[int, int] = _CANVAS) -> np.ndarray:
+    """Centre a glyph on a fixed-size zero canvas rather than stretching it.
+
+    Native digit glyphs here are only ~6x10 px. Stretching them to a larger
+    common size (e.g. via cv2.resize) distorts stroke width/aspect ratio
+    enough that different digits become hard to tell apart (confirmed: this
+    made '2' and '3' misread as '0' on the reference self-test). Padding
+    instead of stretching preserves the true proportions and raised
+    self-test accuracy from ~70% to ~93% of digits correct.
     """
-    image_path = Path(image_path)
+    h, w = glyph.shape
+    H, W = size
+    if h > H or w > W:
+        glyph = cv2.resize(glyph.astype(np.uint8), (min(w, W), min(h, H)))
+        h, w = glyph.shape
+    canvas = np.zeros(size, dtype=np.uint8)
+    y0, x0 = (H - h) // 2, (W - w) // 2
+    canvas[y0:y0 + h, x0:x0 + w] = glyph
+    return canvas
 
+
+def _match_digit(glyph: np.ndarray, templates: dict[str, list[np.ndarray]]) -> str | None:
+    """Match one glyph crop against the template library by padded normalized correlation.
+
+    Each digit may have several harvested instances (see build_digit_templates);
+    the best-scoring instance of each digit is used, so one bad occurrence
+    does not spoil the whole digit's template.
+    """
+    if not templates or glyph.size == 0:
+        return None
+    best_ch, best_score = None, -1.0
+    g = _pad_to_canvas(glyph)
+    for ch, tmpl_list in templates.items():
+        for tmpl in tmpl_list:
+            t = _pad_to_canvas(tmpl)
+            res = cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED)
+            score = float(res.max())
+            if score > best_score:
+                best_score, best_ch = score, ch
+    return best_ch if best_score > 0.3 else None
+
+
+def _read_number(roi_gray: np.ndarray, templates: dict[str, np.ndarray]) -> float | None:
+    glyphs = _segment_glyphs(roi_gray)
+    if not glyphs:
+        return None
+    digits = []
+    for g in glyphs:
+        ch = _match_digit(g, templates)
+        if ch is None:
+            return None  # one unrecognized glyph invalidates the whole number
+        digits.append(ch)
+    s = "".join(digits)
     try:
-        img = cv2.imread(str(image_path))
-        if img is None:
-            return ETDRSValues(
-                central=None, inner_superior=None, inner_nasal=None,
-                inner_inferior=None, inner_temporal=None,
-                outer_superior=None, outer_nasal=None,
-                outer_inferior=None, outer_temporal=None,
-                qc_pass=False, qc_notes="Failed to load image"
-            )
-
-        h, w = img.shape[:2]
-
-        # Check if this is roughly the expected layout
-        is_expected_size = 900 < h < 1200 and 1400 < w < 1700
-
-        values = {}
-        qc_issues = []
-
-        for field_name, (y1, x1, y2, x2) in ETDRS_GRID_POSITIONS.items():
-            # Clip to image bounds
-            y1, y2 = max(0, y1), min(h, y2)
-            x1, x2 = max(0, x1), min(w, x2)
-
-            roi = img[y1:y2, x1:x2]
-            digit_str = _extract_digit_string(roi)
-
-            try:
-                if digit_str:
-                    # Convert string to float, handling ">" prefix sometimes seen
-                    clean_str = digit_str.replace(">", "").strip()
-                    values[field_name] = float(clean_str) if clean_str else None
-                else:
-                    values[field_name] = None
-                    qc_issues.append(f"{field_name}:no_text")
-            except ValueError:
-                values[field_name] = None
-                qc_issues.append(f"{field_name}:parse_error:{digit_str}")
-
-        # QC checks
-        all_valid = [v for v in values.values() if v is not None]
-        qc_pass = (
-            len(all_valid) >= 7  # at least 7 of 9 values extracted
-            and is_expected_size
-            and all(50 < v < 400 for v in all_valid)  # plausible micron range
-        )
-
-        qc_note = ";".join(qc_issues) if qc_issues else "OK"
-
-        return ETDRSValues(
-            central=values.get("central"),
-            inner_superior=values.get("inner_superior"),
-            inner_nasal=values.get("inner_nasal"),
-            inner_inferior=values.get("inner_inferior"),
-            inner_temporal=values.get("inner_temporal"),
-            outer_superior=values.get("outer_superior"),
-            outer_nasal=values.get("outer_nasal"),
-            outer_inferior=values.get("outer_inferior"),
-            outer_temporal=values.get("outer_temporal"),
-            qc_pass=qc_pass,
-            qc_notes=qc_note,
-        )
-
-    except Exception as e:
-        return ETDRSValues(
-            central=None, inner_superior=None, inner_nasal=None,
-            inner_inferior=None, inner_temporal=None,
-            outer_superior=None, outer_nasal=None,
-            outer_inferior=None, outer_temporal=None,
-            qc_pass=False, qc_notes=f"Exception: {str(e)[:50]}"
-        )
+        return float(s)
+    except ValueError:
+        return None
 
 
-def main():
+def extract_etdrs(image_path: str | Path, templates: dict[str, np.ndarray]) -> ETDRSValues:
+    image_path = Path(image_path)
+    img = cv2.imread(str(image_path))
+    if img is None:
+        return _fail("failed to load image")
+
+    h, w = img.shape[:2]
+    if (w, h) != EXPECTED_SIZE:
+        return _fail(f"unexpected size {w}x{h}, expected {EXPECTED_SIZE}")
+
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    values: dict[str, float | None] = {}
+    issues = []
+    for field, (x1, y1, x2, y2) in GRID_BOXES.items():
+        roi = gray[y1:y2, x1:x2]
+        v = _read_number(roi, templates)
+        values[field] = v
+        if v is None:
+            issues.append(field)
+
+    n_ok = sum(v is not None for v in values.values())
+    plausible = all(50 <= v <= 500 for v in values.values() if v is not None)
+    qc_pass = n_ok == 9 and plausible
+    qc_notes = "OK" if qc_pass else f"missing/failed: {issues}" if issues else "implausible value"
+
+    return ETDRSValues(
+        central=values["center"],
+        inner_superior=values["inner_superior"],
+        inner_nasal=values["inner_nasal"],
+        inner_inferior=values["inner_inferior"],
+        inner_temporal=values["inner_temporal"],
+        outer_superior=values["outer_superior"],
+        outer_nasal=values["outer_nasal"],
+        outer_inferior=values["outer_inferior"],
+        outer_temporal=values["outer_temporal"],
+        qc_pass=qc_pass,
+        qc_notes=qc_notes,
+    )
+
+
+def _fail(msg: str) -> ETDRSValues:
+    return ETDRSValues(None, None, None, None, None, None, None, None, None, False, msg)
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="Extract ETDRS values from report images")
-    parser.add_argument("--image-dir", required=True, help="Directory containing ETDRS report images")
-    parser.add_argument("--out", required=True, help="Output CSV file")
-    parser.add_argument("--pattern", default="*.jpg,*.png", help="File pattern to match")
-
+    parser.add_argument("--image-dir", required=True)
+    parser.add_argument("--out", required=True)
+    parser.add_argument("--ref-image", required=True, help="one sample report to harvest digit templates from")
     args = parser.parse_args()
 
+    # Known values for the bundled reference report (data/etdrs_ref/pt34_ETDRS_OD_initial.jpg),
+    # read by eye from the Examination (middle) panel: 310/342/289/327/265/337/319/320/315
+    ref_values = {
+        "outer_superior": "310", "inner_superior": "342",
+        "outer_nasal": "289", "inner_nasal": "327", "center": "265",
+        "inner_temporal": "337", "outer_temporal": "319",
+        "inner_inferior": "320", "outer_inferior": "315",
+    }
+    templates = build_digit_templates(args.ref_image, ref_values)
+    print(f"Built {len(templates)}/10 digit templates: {sorted(templates.keys())}")
+    if len(templates) < 10:
+        print("WARNING: fewer than 10 digit templates; some digits will never match")
+
     image_dir = Path(args.image_dir)
-    patterns = args.pattern.split(",")
+    files = sorted(image_dir.glob("**/*ETDRS*.jpg")) + sorted(image_dir.glob("**/*ETDRS*.jpeg"))
+    print(f"Found {len(files)} ETDRS report images")
 
     rows = []
-    image_files = []
-    for pattern in patterns:
-        image_files.extend(image_dir.glob(f"**/{pattern.strip()}"))
-
-    print(f"Found {len(image_files)} images in {image_dir}")
-
-    for i, img_path in enumerate(sorted(image_files)):
+    for i, f in enumerate(files):
         if i % 50 == 0:
-            print(f"  Processing {i}/{len(image_files)}...")
-
-        values = extract_etdrs(img_path)
-
-        row = {
-            "image_path": str(img_path.relative_to(image_dir)),
-            "central": values.central,
-            "inner_superior": values.inner_superior,
-            "inner_nasal": values.inner_nasal,
-            "inner_inferior": values.inner_inferior,
-            "inner_temporal": values.inner_temporal,
-            "outer_superior": values.outer_superior,
-            "outer_nasal": values.outer_nasal,
-            "outer_inferior": values.outer_inferior,
-            "outer_temporal": values.outer_temporal,
-            "qc_pass": values.qc_pass,
-            "qc_notes": values.qc_notes,
-        }
-        rows.append(row)
+            print(f"  {i}/{len(files)}")
+        v = extract_etdrs(f, templates)
+        rows.append({"image_path": str(f.relative_to(image_dir)), **v._asdict()})
 
     df = pd.DataFrame(rows)
     df.to_csv(args.out, index=False)
-    print(f"\nWrote {len(df)} rows to {args.out}")
-    print(f"QC pass rate: {df['qc_pass'].sum()} / {len(df)} ({100*df['qc_pass'].mean():.1f}%)")
-    print(f"Values extracted: {df[['central','inner_superior','inner_nasal','inner_inferior','inner_temporal','outer_superior','outer_nasal','outer_inferior','outer_temporal']].notna().sum().sum()} / {len(df)*9}")
+    print(f"Wrote {len(df)} rows to {args.out}")
+    print(f"qc_pass: {df['qc_pass'].sum()}/{len(df)}")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
