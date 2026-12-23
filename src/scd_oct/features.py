@@ -98,6 +98,29 @@ def extract_one(path: str, eye: str, location: str) -> tuple[dict, dict]:
     row["thick_nasal_half"] = nasal
     row["temporal_nasal_ratio"] = temporal / nasal if nasal else float("nan")
 
+    # Inner-layer (RNFL+GCL+IPL) thickness: same IPL/INL trace already
+    # computed by segment_bscan, just not read out until now. Prefixed
+    # "innerlyr_" (not "inner_") because "inner_temporal"/"inner_nasal"
+    # below already name ETDRS RING positions, not retinal depth -- the two
+    # must not collide.
+    th_in = b.inner_thickness_px() * p.axial_um_per_px
+    th_in[:trim] = np.nan
+    th_in[w - trim:] = np.nan
+    th_in_s = th_in.copy()
+    fin_in = np.isfinite(th_in)
+    if fin_in.sum() > 15:
+        th_in_s[fin_in] = median_filter(th_in[fin_in], size=9, mode="nearest")
+    row["innerlyr_mean"] = float(np.nanmean(th_in_s))
+    row["innerlyr_median"] = float(np.nanmedian(th_in_s))
+    row["innerlyr_p10"] = float(np.nanpercentile(th_in_s, 10))
+    row["innerlyr_std"] = float(np.nanstd(th_in_s))
+    in_left = _window_mean(th_in_s, trim, mid)
+    in_right = _window_mean(th_in_s, mid, w - trim)
+    in_temporal, in_nasal = (in_left, in_right) if ts < 0 else (in_right, in_left)
+    row["innerlyr_temporal_half"] = in_temporal
+    row["innerlyr_nasal_half"] = in_nasal
+    row["innerlyr_temporal_nasal_ratio"] = in_temporal / in_nasal if in_nasal else float("nan")
+
     # Paper-style region features: the published model used, per scan, four
     # segmented regions with their voxel count and volume (3D Slicer). The 2-D
     # analogue on one B-scan: split the usable scan into 4 equal regions

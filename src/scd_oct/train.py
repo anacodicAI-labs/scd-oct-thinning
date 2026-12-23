@@ -61,6 +61,18 @@ SCAN_ID = {("OD", "foveal"): 1, ("OD", "ST"): 2, ("OS", "foveal"): 3, ("OS", "ST
 PAPER_REGION_FEATURES = ["segment_id"] + [f"region{k}_pixels" for k in range(1, 5)] + [
     f"region{k}_area_mm2" for k in range(1, 5)]
 THICKNESS_FEATURES = ["segment_id", "roi_thick", "thick_mean", "thick_p10", "temporal_nasal_ratio"]
+# Whole-scan total-thickness-only and inner-layer-only analogues of
+# THICKNESS_FEATURES, for cohort 1 (Ashley's Cornell data), parallel to the
+# cropped_total_only / cropped_inner_only split already built for cohort 2.
+THICKNESS_TOTAL_ONLY_FEATURES = [
+    "segment_id", "thick_mean", "thick_median", "thick_p10", "thick_std",
+    "thick_temporal_half", "thick_nasal_half", "temporal_nasal_ratio",
+]
+THICKNESS_INNER_ONLY_FEATURES = [
+    "segment_id",
+    "innerlyr_mean", "innerlyr_median", "innerlyr_p10", "innerlyr_std",
+    "innerlyr_temporal_half", "innerlyr_nasal_half", "innerlyr_temporal_nasal_ratio",
+]
 # Axial-only thickness features, for exports that carry a scale bar but no
 # lateral calibration (see scd_oct.cropped_bscan). Positions are fractions of
 # the scan width, ordered temporal -> nasal.
@@ -83,6 +95,8 @@ CROPPED_THICKNESS_FEATURES = CROPPED_TOTAL_ONLY_FEATURES + CROPPED_INNER_ONLY_FE
 FEATURE_SETS = {
     "paper_regions": PAPER_REGION_FEATURES,
     "thickness": THICKNESS_FEATURES,
+    "thickness_total_only": THICKNESS_TOTAL_ONLY_FEATURES,
+    "thickness_inner_only": THICKNESS_INNER_ONLY_FEATURES,
     "cropped_thickness": CROPPED_THICKNESS_FEATURES,
     "cropped_total_only": CROPPED_TOTAL_ONLY_FEATURES,
     "cropped_inner_only": CROPPED_INNER_ONLY_FEATURES,

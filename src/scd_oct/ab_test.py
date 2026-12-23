@@ -124,8 +124,9 @@ def configurations(df):
     than run on missing columns.
     """
     available = set(df.columns)
-    for fset in ("paper_regions", "thickness", "cropped_thickness",
-                 "cropped_total_only", "cropped_inner_only"):
+    for fset in ("paper_regions", "thickness",
+                 "thickness_total_only", "thickness_inner_only",
+                 "cropped_thickness", "cropped_total_only", "cropped_inner_only"):
         feats = FEATURE_SETS[fset]
         if not set(feats) <= available:
             continue
