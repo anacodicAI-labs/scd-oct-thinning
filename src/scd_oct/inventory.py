@@ -79,6 +79,10 @@ def join(images: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:
     img = img.merge(only_visit.rename(columns={"visit": "only_visit"}), on=["subject_id", "eye"], how="left")
     img["visit_matched"] = img["visit"]
     img.loc[single, "visit_matched"] = img.loc[single, "only_visit"]
+    if single.sum():
+        tag_counts = img.loc[single, "visit_matched"].value_counts().to_dict()
+        print(f"  {single.sum()} single-visit scans matched to their patient's one label row "
+              f"by lookup (not defaulted): {tag_counts}")
     out = img.merge(
         labels,
         left_on=["subject_id", "eye", "visit_matched"],
