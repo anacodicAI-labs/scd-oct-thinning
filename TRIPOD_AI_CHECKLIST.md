@@ -30,7 +30,7 @@ them, including externally, cross-cohort). Status: DONE / PARTIAL / NOT DONE.
 | 14 | Methods | D;E | Fairness approaches | NOT DONE | No fairness/subgroup-equity analysis performed (e.g. by age, sex, genotype) despite age/sex/genotype being in the Dec 11 label sheet |
 | 15 | Methods | D | Model output and threshold justification | DONE (this session) | Youden's-J threshold added via scd_oct.calibration, explicitly flagged as NOT a locked clinical cutoff |
 | 16 | Methods | D;E | Differences between development and evaluation data | DONE | README explicitly documents preprocessing differences between the two cohorts (calibration, edge-trim, feature sets) |
-| 17 | Methods | D;E | Ethics approval / consent | NOT DONE | Not documented in this repo; status unknown to this session -- ask Ashley/Dr. Pinsky whether the original study's IRB approval covers this reanalysis |
+| 17 | Methods | D;E | Ethics approval / consent | DONE | Confirmed 2026-12-30: Ashley/Dr. Pinsky approve this reanalysis under the original study's IRB coverage. Still needs the exact protocol number/wording written up for a manuscript methods section, but the approval question itself is resolved |
 | 18a-f | Open science | D;E | Funding, COI, protocol, registration, data/code availability | PARTIAL | Code is on GitHub (private repo + public talks deck); no funding/COI statement drafted; no pre-registration; patient data itself correctly NOT shared publicly |
 | 19 | PPI | D;E | Patient/public involvement statement | NOT DONE | No patient/public involvement in this project's design |
 | 20a-c | Results | D;E | Participant flow, characteristics, comparison of distributions across data sources | PARTIAL | Image/patient counts documented per cohort; no side-by-side predictor-distribution comparison table |
@@ -55,9 +55,9 @@ publish this as a validation study:**
    are already in Ashley's Dec 11 spreadsheet and unused for this.
 2. **No sample-size justification** (item 10) -- would need to state
    plainly that this is a convenience sample, not a powered study.
-3. **Ethics approval status unconfirmed** (item 17) -- needs a direct
-   answer from Ashley/Dr. Pinsky about IRB coverage for this reanalysis,
-   not assumed from the original study's own approval.
+3. ~~Ethics approval status unconfirmed~~ -- RESOLVED 2026-12-30:
+   Ashley/Dr. Pinsky confirmed this reanalysis is approved under the
+   original study's IRB coverage.
 4. **No manuscript yet** (items 1, 2, 18c-d) -- this checklist is most
    useful once a manuscript is being drafted, to catch gaps before
    submission rather than after.
