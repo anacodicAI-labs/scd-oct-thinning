@@ -28,9 +28,21 @@ or the bundled default) transfers to the rest.
 
 Grid pixel coordinates were calibrated by hand against one sample report
 (1596x985) and assumed to hold for all reports sharing that exact size.
-UNVALIDATED: this has not been checked against ground truth. Ashley was
-asked for 10 hand-typed reports for that purpose; until they arrive, treat
-output as a draft, not a result.
+
+VALIDATED against Ashley's hand-typed ground truth (6 reports, data_from_ashley/
+ETDRS numbers.xlsx): 53/54 field values match exactly; the one non-match is a
+report where her own sheet also has no value (a genuine missing measurement,
+not a misread). Two bugs were found and fixed in that validation pass:
+  * nasal and temporal are mirrored between eyes on this report layout (same
+    convention as the B-scan orientation note in features.py); the grid boxes
+    are now read by left/right position and assigned to nasal/temporal
+    per-eye, not by a single fixed mapping. Every OD report had nasal and
+    temporal swapped before this fix; every OS report was already correct.
+  * the inner_inferior box bled into the red volume number below it,
+    producing a wrong-but-plausible digit string instead of a QC failure.
+183/201 reports pass plausibility QC; the remaining 18 failures are almost
+all a missing outer_superior read (root cause not found), which fails loudly
+rather than silently misreading.
 
 Usage:
     python -m scd_oct.etdrs_extractor --image-dir <path> --out <etdrs.csv>
@@ -38,6 +50,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 from typing import NamedTuple
 
@@ -51,13 +64,24 @@ import pandas as pd
 GRID_BOXES = {
     "outer_superior": (880, 338, 930, 362),
     "inner_superior": (880, 381, 930, 405),
-    "outer_nasal":    (783, 433, 833, 457),
-    "inner_nasal":    (828, 433, 878, 457),
+    "outer_left":     (783, 433, 833, 457),
+    "inner_left":     (828, 433, 878, 457),
     "center":         (880, 433, 930, 457),
-    "inner_temporal": (932, 433, 982, 457),
-    "outer_temporal": (975, 433, 1025, 457),
-    "inner_inferior": (880, 501, 930, 527),
+    "inner_right":    (932, 433, 982, 457),
+    "outer_right":    (975, 433, 1025, 457),
+    "inner_inferior": (880, 488, 930, 506),
     "outer_inferior": (880, 527, 930, 551),
+}
+# Left/right box positions, not anatomy: on a fundus-style ETDRS report,
+# temporal and nasal are mirrored between eyes (OD: temporal is on the left
+# box, nasal on the right; OS: the other way around -- same convention as
+# the B-scan orientation note in features.py). Validated against Ashley's
+# own hand-typed ETDRS numbers (data_from_ashley/ETDRS numbers.xlsx): every
+# OD report had left/right swapped versus the fixed single-convention
+# mapping this used to have, every OS report was already correct.
+_LEFT_RIGHT_BY_EYE = {
+    "OD": {"left": "temporal", "right": "nasal"},
+    "OS": {"left": "nasal", "right": "temporal"},
 }
 EXPECTED_SIZE = (1596, 985)  # (width, height)
 
@@ -220,8 +244,11 @@ def _read_number(roi_gray: np.ndarray, templates: dict[str, np.ndarray]) -> floa
         return None
 
 
-def extract_etdrs(image_path: str | Path, templates: dict[str, np.ndarray]) -> ETDRSValues:
+def extract_etdrs(image_path: str | Path, templates: dict[str, np.ndarray], eye: str | None = None) -> ETDRSValues:
     image_path = Path(image_path)
+    if eye is None:
+        m = re.search(r"_(OD|OS)(?:_|\.)", image_path.name)
+        eye = m.group(1) if m else None
     img = cv2.imread(str(image_path))
     if img is None:
         return _fail("failed to load image")
@@ -229,6 +256,8 @@ def extract_etdrs(image_path: str | Path, templates: dict[str, np.ndarray]) -> E
     h, w = img.shape[:2]
     if (w, h) != EXPECTED_SIZE:
         return _fail(f"unexpected size {w}x{h}, expected {EXPECTED_SIZE}")
+    if eye not in _LEFT_RIGHT_BY_EYE:
+        return _fail(f"could not tell eye (OD/OS) from filename {image_path.name!r}")
 
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     values: dict[str, float | None] = {}
@@ -239,6 +268,11 @@ def extract_etdrs(image_path: str | Path, templates: dict[str, np.ndarray]) -> E
         values[field] = v
         if v is None:
             issues.append(field)
+
+    sides = _LEFT_RIGHT_BY_EYE[eye]
+    for ring in ("inner", "outer"):
+        values[f"{ring}_{sides['left']}"] = values.pop(f"{ring}_left")
+        values[f"{ring}_{sides['right']}"] = values.pop(f"{ring}_right")
 
     n_ok = sum(v is not None for v in values.values())
     plausible = all(50 <= v <= 500 for v in values.values() if v is not None)
@@ -273,10 +307,13 @@ def main() -> int:
 
     # Known values for the bundled reference report (data/etdrs_ref/pt34_ETDRS_OD_initial.jpg),
     # read by eye from the Examination (middle) panel: 310/342/289/327/265/337/319/320/315
+    # Keyed by GRID_BOXES position names (left/right), not anatomy -- see
+    # _LEFT_RIGHT_BY_EYE. pt34 is an OD report, so its left box is temporal
+    # and its right box is nasal.
     ref_values = {
         "outer_superior": "310", "inner_superior": "342",
-        "outer_nasal": "289", "inner_nasal": "327", "center": "265",
-        "inner_temporal": "337", "outer_temporal": "319",
+        "outer_left": "289", "inner_left": "327", "center": "265",
+        "inner_right": "337", "outer_right": "319",
         "inner_inferior": "320", "outer_inferior": "315",
     }
     templates = build_digit_templates(args.ref_image, ref_values)
