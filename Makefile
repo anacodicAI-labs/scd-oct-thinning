@@ -40,6 +40,12 @@ EXT_TEST  ?= $(RESULTS)/features.csv
 external:
 	$(RUN) scd_oct.evaluate external --train-features $(EXT_TRAIN) --test-features $(EXT_TEST) --out-dir $(RESULTS)/external
 
+# calibration curve, Brier score, and a (non-locked -- see module docstring)
+# Youden's-J threshold for each cohort's headline config
+calibration:
+	$(RUN) scd_oct.calibration --features $(RESULTS)/features.csv --config "eye_fovea_plus_ST/location_thickness" --model logistic --out-dir $(RESULTS)/calibration/cohort1 --repeats 30
+	$(RUN) scd_oct.calibration --features $(C2_RESULTS)/features.csv --config "4_scans/cropped_total_only" --model random_forest --out-dir $(RESULTS)/calibration/cohort2 --repeats 30
+
 ab_test:
 	$(RUN) scd_oct.ab_test --features $(RESULTS)/features.csv --out-dir $(RESULTS)/ab_test --repeats 30 --null-repeats 20
 
