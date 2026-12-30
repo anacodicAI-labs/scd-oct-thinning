@@ -92,6 +92,17 @@ CROPPED_INNER_ONLY_FEATURES = [
 ]
 CROPPED_THICKNESS_FEATURES = CROPPED_TOTAL_ONLY_FEATURES + CROPPED_INNER_ONLY_FEATURES[1:]
 
+# Column names common to THICKNESS_TOTAL_ONLY_FEATURES (cohort 1) and
+# CROPPED_TOTAL_ONLY_FEATURES (cohort 2) -- both cohorts already produce
+# every one of these columns under the same name, so this is the one
+# feature set external (cross-cohort) validation can use directly. Registered
+# under its own name (not reusing "thickness_total_only"/"cropped_total_only")
+# because scd_oct.evaluate's cross-cohort code matches configurations by
+# feature-set name: those two sets are column-identical in substance but
+# were named differently per cohort, so external validation silently found
+# zero overlapping configs between them until this was added.
+EXTERNAL_TOTAL_ONLY_FEATURES = THICKNESS_TOTAL_ONLY_FEATURES
+
 FEATURE_SETS = {
     "paper_regions": PAPER_REGION_FEATURES,
     "thickness": THICKNESS_FEATURES,
@@ -100,6 +111,7 @@ FEATURE_SETS = {
     "cropped_thickness": CROPPED_THICKNESS_FEATURES,
     "cropped_total_only": CROPPED_TOTAL_ONLY_FEATURES,
     "cropped_inner_only": CROPPED_INNER_ONLY_FEATURES,
+    "external_total_only": EXTERNAL_TOTAL_ONLY_FEATURES,
 }
 
 FOVEAL_FEATURES = [
