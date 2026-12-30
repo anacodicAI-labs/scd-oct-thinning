@@ -46,6 +46,12 @@ calibration:
 	$(RUN) scd_oct.calibration --features $(RESULTS)/features.csv --config "eye_fovea_plus_ST/location_thickness" --model logistic --out-dir $(RESULTS)/calibration/cohort1 --repeats 30
 	$(RUN) scd_oct.calibration --features $(C2_RESULTS)/features.csv --config "4_scans/cropped_total_only" --model random_forest --out-dir $(RESULTS)/calibration/cohort2 --repeats 30
 
+# standalone, documented model artifact for each cohort's headline config
+# (TRIPOD+AI item 22) -- AUC/Brier/threshold numbers below come from `make calibration`
+package_model:
+	$(RUN) scd_oct.package_model --features $(RESULTS)/features.csv --config "eye_fovea_plus_ST/location_thickness" --cohort cohort1 --model logistic --out-dir $(RESULTS)/package/cohort1 --auc 0.822 --auc-ci 0.721 0.891 --brier 0.167 --threshold 0.671
+	$(RUN) scd_oct.package_model --features $(C2_RESULTS)/features.csv --config "4_scans/cropped_total_only" --cohort cohort2 --model random_forest --out-dir $(RESULTS)/package/cohort2 --auc 0.802 --auc-ci 0.732 0.879 --brier 0.144 --threshold 0.34
+
 ab_test:
 	$(RUN) scd_oct.ab_test --features $(RESULTS)/features.csv --out-dir $(RESULTS)/ab_test --repeats 30 --null-repeats 20
 
